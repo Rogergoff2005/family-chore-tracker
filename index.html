@@ -3,11 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f7f1e6">
+  <meta name="theme-color" content="#c85a17">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Chores">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="description" content="Family chore tracker and rewards board for the Echo Show and phones.">
-  <title>Family Chore Board</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>">
+  <title>Goff Family Chores</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="firebase-config.js"></script>
 </head>
@@ -38,6 +43,7 @@
       </nav>
 
       <div class="top-actions">
+        <button class="btn install-btn hidden" id="installBtn" data-testid="install-btn" title="Install App">📲 <span id="installLabel">Install App</span></button>
         <button class="btn pending-btn hidden" id="pendingBtn" data-testid="pending-btn">⏳ <span id="pendingCount">Pending (0)</span></button>
         <button class="btn sync-pill" id="syncPill" data-testid="sync-pill" title="Cloud sync"><span class="dot"></span><span id="syncLabel">Local Mode</span></button>
         <button class="btn icon-btn" id="themeBtn" aria-label="Toggle evening mode" data-testid="theme-btn">🌙</button>
