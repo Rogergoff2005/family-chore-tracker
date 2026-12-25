@@ -1,5 +1,5 @@
 /* Service Worker for Goff Family Chores PWA */
-const CACHE_NAME = "chore-tracker-shell-v2";
+const CACHE_NAME = "chore-tracker-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

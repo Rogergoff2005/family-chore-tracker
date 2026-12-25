@@ -149,6 +149,7 @@ function emptyState() {
     settings: { familyName: "Our Family", pin: "1234", requireApproval: false, theme: "light", isSample: false },
     kids: [], chores: [], bonuses: [], rewards: [],
     completions: {}, bonusLog: {}, skips: {}, adjustments: [], redemptions: [], rewardRequests: [],
+    behaviorPresets: defaultBehaviorPresets(),
     updatedAt: Date.now(),
   };
 }
@@ -282,6 +283,28 @@ function normalizeState(raw) {
     if (e.points != null) { const p = Number(e.points); if (Number.isFinite(p)) e.points = roundPts(p); else delete e.points; }
   }
   for (const sk of Object.values(s.skips)) if (Array.isArray(sk.kids)) sk.kids = sk.kids.map((x) => safeId(x, "kid"));
+  // Behavior presets: boards saved before the Behavior tab existed get the starter presets.
+  if (!Array.isArray(s.behaviorPresets)) s.behaviorPresets = defaultBehaviorPresets();
+  else {
+    s.behaviorPresets = s.behaviorPresets.filter(isObj);
+    const seenBp = new Set();
+    for (const p of s.behaviorPresets) {
+      let id = safeId(p.id, "bp");
+      while (seenBp.has(id)) id = uid("bp");
+      seenBp.add(id);
+      p.id = id;
+      p.label = String(p.label ?? p.title ?? "Behavior").slice(0, 60);
+      p.emoji = String(p.emoji || "🏅").slice(0, 8);
+      const pts = Number(p.points);
+      p.type = p.type === "deduct" || (p.type == null && Number.isFinite(pts) && pts < 0) ? "deduct" : "give";
+      p.points = clampPts(Math.abs(pts), 0.1, 999, 1);
+    }
+  }
+  for (const a of s.adjustments) {
+    if (a.kind != null) a.kind = String(a.kind).slice(0, 20);
+    if (a.emoji != null) a.emoji = String(a.emoji).slice(0, 8);
+    if (a.note != null) a.note = String(a.note).slice(0, 80);
+  }
   // Tombstones (deletions) used by merge sync
   if (!isObj(s.tombstones)) s.tombstones = {};
   for (const k of Object.keys(s.tombstones)) {
@@ -508,7 +531,7 @@ function pendingItems() {
 /* ---------------------------- Cloud sync ---------------------------- */
 const cloud = { status: "local", db: null, ref: null, unsub: null, fs: null, timer: null, writing: false, dirty: false, config: null, familyId: null, lastError: "", retries: 0 };
 const MAX_WRITE_RETRIES = 5;
-const MERGE_LISTS = ["kids", "chores", "bonuses", "rewards", "adjustments", "redemptions", "rewardRequests"];
+const MERGE_LISTS = ["kids", "chores", "bonuses", "rewards", "adjustments", "redemptions", "rewardRequests", "behaviorPresets"];
 const MERGE_MAPS = ["completions", "bonusLog", "skips"];
 
 function markDirty() {
@@ -971,6 +994,7 @@ function render() {
   if (ui.view === "board") main.innerHTML = renderBoard();
   else if (ui.view === "stats") main.innerHTML = `<div class="panel-scroll">${renderStats()}</div>`;
   else if (ui.view === "rewards") main.innerHTML = `<div class="panel-scroll">${renderRewards()}</div>`;
+  else if (ui.view === "behavior") main.innerHTML = `<div class="panel-scroll">${renderBehavior()}</div>`;
   else main.innerHTML = `<div class="panel-scroll">${renderSettings()}</div>`;
   $$(".kid-body, .panel-scroll", main).forEach((el, i) => { if (scrollPositions[i]) el.scrollTop = scrollPositions[i]; });
 }
@@ -1254,7 +1278,7 @@ function pointHistory(kidId) {
     const bpts = e.points != null && Number.isFinite(Number(e.points)) ? Number(e.points) : (b ? b.points : 0);
     if (b) rows.push({ at: e.at || fromKey(date).getTime(), emoji: b.emoji, text: `Bonus: ${b.title}`, delta: bpts });
   }
-  for (const a of state.adjustments) if (a.kidId === kidId) rows.push({ at: a.at, emoji: "✏️", text: a.reason || "Manual adjustment", delta: a.delta });
+  for (const a of state.adjustments) if (a.kidId === kidId) rows.push({ at: a.at, emoji: a.kind === "behavior" ? (a.emoji || "🏅") : "✏️", text: a.kind === "behavior" ? `Behavior: ${a.note || a.reason || "Behavior"}` : (a.reason || "Manual adjustment"), delta: a.delta });
   for (const r of state.redemptions) if (r.kidId === kidId) rows.push({ at: r.at, emoji: r.emoji || "🎁", text: `Redeemed: ${r.rewardName}`, delta: -r.cost });
   rows.sort((a, b) => b.at - a.at);
   return rows;
@@ -1373,6 +1397,258 @@ function renderSettings() {
       </div>
     </div>
     <p class="hint" style="margin-top:14px;text-align:center">Family Chore Board · v${APP_VERSION}</p>`;
+}
+
+
+/* ---------------------------- Behavior ---------------------------- */
+const BEHAVIOR_EMOJIS = ["🤝", "💛", "🌟", "🎯", "🗣️", "😠", "⚡", "⏰", "😊", "🙌", "💖", "🧹", "🙏", "😇", "🤗", "👂", "📵", "🤥", "💢", "🙈", "🍽️", "🛏️", "🧸", "🏅"];
+function defaultBehaviorPresets() {
+  const mk = (id, label, emoji, type, points) => ({ id, label, emoji, type, points });
+  return [
+    mk("bp_great_listening", "Great listening", "🤝", "give", 1),
+    mk("bp_kind_sibling", "Kind to sibling", "💛", "give", 1),
+    mk("bp_helped_unasked", "Helped without being asked", "🌟", "give", 1),
+    mk("bp_great_attitude", "Great attitude", "🎯", "give", 0.5),
+    mk("bp_not_listening", "Not listening", "🗣️", "deduct", 1),
+    mk("bp_being_unkind", "Being unkind", "😠", "deduct", 1),
+    mk("bp_roughhousing", "Roughhousing / fighting", "⚡", "deduct", 1),
+    mk("bp_refusing_chores", "Refusing chores", "⏰", "deduct", 0.5),
+  ];
+}
+const ptsWord = (n) => (Math.abs(roundPts(n)) === 1 ? "pt" : "pts");
+const signedPts = (n) => `${n >= 0 ? "+" : "−"}${fmtPts(Math.abs(n))}`;
+
+function behaviorTodayNet(kidId) {
+  const start = fromKey(todayKey()).getTime();
+  const end = fromKey(addDays(todayKey(), 1)).getTime();
+  let n = 0;
+  for (const a of state.adjustments) if (a.kidId === kidId && a.kind === "behavior" && Number(a.at) >= start && Number(a.at) < end) n += Number(a.delta) || 0;
+  return roundPts(n);
+}
+
+function behaviorPresetCard(p) {
+  const give = p.type !== "deduct";
+  const sign = give ? "+" : "−";
+  return `
+    <div class="bp-card ${give ? "give" : "deduct"}" data-testid="bp-${esc(p.id)}">
+      ${ui.locked ? "" : `<button class="edit-btn" data-action="edit-behavior-preset" data-preset="${esc(p.id)}" data-testid="edit-bp-${esc(p.id)}" aria-label="Edit ${esc(p.label)}">✏️</button>`}
+      <div class="bp-top"><span class="bp-emoji">${esc(p.emoji)}</span><span class="bp-label">${esc(p.label)}</span></div>
+      <div class="bp-pill">${sign}${fmtPts(p.points)} ${ptsWord(p.points)}</div>
+      <div class="bp-kids">
+        ${state.kids.map((k) => `<button class="btn small bp-kid ${kidClass(k)}" data-action="behavior-preset" data-preset="${esc(p.id)}" data-kid="${esc(k.id)}" data-testid="bp-${esc(p.id)}-${esc(k.id)}" aria-label="${give ? "Give" : "Deduct"} ${fmtPts(p.points)} ${ptsWord(p.points)} ${give ? "to" : "from"} ${esc(k.name)} for ${esc(p.label)}">${esc(k.emoji)} <span class="bp-kid-name">${esc(k.name)}</span> ${sign}${fmtPts(p.points)}</button>`).join("") || `<span class="hint">Add kids in Settings.</span>`}
+      </div>
+    </div>`;
+}
+
+function renderBehavior() {
+  const presets = state.behaviorPresets || [];
+  const give = presets.filter((p) => p.type !== "deduct");
+  const deduct = presets.filter((p) => p.type === "deduct");
+  const cards = state.kids.map((kid) => {
+    const bal = balance(kid.id);
+    const net = behaviorTodayNet(kid.id);
+    return `
+      <div class="card balance-card ${kidClass(kid)}" data-testid="behavior-kid-${esc(kid.id)}">
+        <div class="row"><div class="avatar">${esc(kid.emoji)}</div><h3>${esc(kid.name)}</h3><div class="bal" data-testid="behavior-balance-${esc(kid.id)}">⭐ ${fmtPts(bal)}</div></div>
+        <div class="bh-today">Today's behavior: <span class="delta ${net > 0 ? "pos" : net < 0 ? "neg" : ""}" data-testid="behavior-today-${esc(kid.id)}">${net === 0 ? "0" : signedPts(net)}</span></div>
+        <div class="btn-row">
+          <button class="btn small bh-give" data-action="custom-behavior" data-kid="${esc(kid.id)}" data-sign="give" data-testid="behavior-give-${esc(kid.id)}">＋ Give</button>
+          <button class="btn small bh-deduct" data-action="custom-behavior" data-kid="${esc(kid.id)}" data-sign="deduct" data-testid="behavior-deduct-${esc(kid.id)}">− Deduct</button>
+        </div>
+      </div>`;
+  }).join("");
+  const log = state.adjustments.filter((a) => a.kind === "behavior").sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 30);
+  const logRows = log.map((a) => {
+    const k = kidById(a.kidId);
+    const d = Number(a.delta) || 0;
+    return `<div class="history-row bh-log-row" data-testid="behavior-log-${esc(a.id)}">
+        <span class="bh-kid ${k ? kidClass(k) : ""}">${k ? `${esc(k.emoji)} <b>${esc(k.name)}</b>` : "(removed kid)"}</span>
+        <span class="bh-reason">${esc(a.emoji || "🏅")} ${esc(a.note || a.reason || "Behavior")}</span>
+        <span class="when">${esc(fmtWhen(a.at))}</span>
+        <span class="delta ${d >= 0 ? "pos" : "neg"}">${signedPts(d)}</span>
+        ${ui.locked ? "" : `<button class="btn small bh-undo" data-action="undo-behavior" data-adj="${esc(a.id)}" data-testid="undo-behavior-${esc(a.id)}" aria-label="Undo this behavior entry">↩ Undo</button>`}
+      </div>`;
+  }).join("");
+  return `
+    <div class="panel-head behavior-head"><div><h2>🏅 Behavior</h2><div class="hint">Give or deduct points for great choices or things to work on.</div></div><div class="spacer"></div>
+      <button class="btn" data-action="custom-behavior" data-testid="behavior-custom">＋ Give / Deduct</button>
+      ${ui.locked ? "" : `<button class="btn primary" data-action="add-behavior-preset" data-testid="add-behavior-preset">＋ Add Preset</button>`}</div>
+    ${ui.locked ? `<p class="hint bh-kidmode">👀 Kids can see what earns and costs points. A parent enters the PIN to give or deduct points.</p>` : ""}
+    <div class="kid-balances">${cards || `<div class="hint">Add kids in Settings.</div>`}</div>
+    <div class="behavior-cols">
+      <section class="bh-section give" aria-label="Give points for good behavior">
+        <h3 class="bh-title give">✨ Give Points <small>(Good Behavior)</small></h3>
+        <div class="bp-grid">${give.map(behaviorPresetCard).join("") || `<div class="card empty"><span class="big">✨</span>No “give points” presets yet.</div>`}</div>
+      </section>
+      <section class="bh-section deduct" aria-label="Deduct points for behavior that needs work">
+        <h3 class="bh-title deduct">⚠️ Deduct Points <small>(Needs Work)</small></h3>
+        <div class="bp-grid">${deduct.map(behaviorPresetCard).join("") || `<div class="card empty"><span class="big">⚠️</span>No “deduct points” presets yet.</div>`}</div>
+      </section>
+    </div>
+    <div class="card bh-log" style="margin-top:14px">
+      <h3 style="font-size:18px;margin-bottom:8px">📜 Recent Behavior Log</h3>
+      <div class="history">${logRows || `<div class="hint">No behavior points yet.</div>`}</div>
+    </div>`;
+}
+
+const recentBehaviorTaps = new Map();
+/** Apply a behavior give/deduct to one or more kids. Deductions never push a balance below 0. */
+function applyBehavior(kidIds, sign, amount, reason, emoji, el) {
+  const amt = roundPts(Math.abs(Number(amount) || 0));
+  if (!amt) { toast("Enter an amount greater than 0"); return false; }
+  const msgs = [];
+  let anyGive = false;
+  const now = Date.now();
+  const plan = [];
+  for (const kidId of kidIds) {
+    const kid = kidById(kidId);
+    if (!kid) continue;
+    if (sign > 0) { plan.push({ kid, delta: amt }); anyGive = true; msgs.push(`✨ +${fmtPts(amt)} ${ptsWord(amt)} to ${kid.name}`); continue; }
+    const bal = Math.max(0, balance(kidId));
+    if (bal <= 0) { msgs.push(`${kid.name} is already at 0 points`); continue; }
+    const d = roundPts(Math.min(amt, bal));
+    plan.push({ kid, delta: -d });
+    msgs.push(d < amt ? `⚠️ −${fmtPts(d)} from ${kid.name} (now at 0)` : `⚠️ −${fmtPts(d)} ${ptsWord(d)} from ${kid.name}`);
+  }
+  if (plan.length) {
+    const note = String(reason || (sign > 0 ? "Good behavior" : "Behavior to work on")).slice(0, 80);
+    commit((s) => {
+      for (const p of plan) s.adjustments.push({ id: uid("adj"), kidId: p.kid.id, delta: p.delta, note, reason: note, at: now, kind: "behavior", emoji: emoji || "🏅" });
+    });
+  }
+  if (anyGive && plan.length && el) burstAt(el);
+  if (msgs.length) toast(msgs.join(" · "), msgs.length > 1 ? 3400 : 2400);
+  return plan.length > 0;
+}
+
+function applyBehaviorPreset(presetId, kidId, el) {
+  const p = (state.behaviorPresets || []).find((x) => x.id === presetId);
+  if (!p || !kidById(kidId)) return;
+  const key = `${presetId}|${kidId}`;
+  const last = recentBehaviorTaps.get(key) || 0;
+  if (Date.now() - last < 1200) return; // accidental double-tap guard
+  recentBehaviorTaps.set(key, Date.now());
+  applyBehavior([kidId], p.type === "deduct" ? -1 : 1, p.points, p.label, p.emoji, el);
+}
+
+function behaviorPresetForm(existing) {
+  const p = existing ? clone(existing) : { id: null, label: "", emoji: "🤝", type: "give", points: 1 };
+  if (p.type !== "deduct") p.type = "give";
+  const draw = () => `
+    <div class="field"><label>Behavior</label><input type="text" id="bpLabel" maxlength="50" value="${esc(p.label)}" placeholder="e.g. Said please and thank you" data-testid="bp-label"></div>
+    <div class="field"><span class="flabel">Type</span><div class="choice-row">
+      <button type="button" class="choice bh-type give ${p.type === "give" ? "active" : ""}" data-btype="give" data-testid="bp-type-give">✨ Give points</button>
+      <button type="button" class="choice bh-type deduct ${p.type === "deduct" ? "active" : ""}" data-btype="deduct" data-testid="bp-type-deduct">⚠️ Deduct points</button>
+    </div></div>
+    <div class="field"><label>Points (${p.type === "deduct" ? "deducted" : "given"})</label><input type="number" id="bpPoints" min="0.1" max="999" step="any" inputmode="decimal" value="${fmtPts(p.points)}" data-testid="bp-points"></div>
+    <div class="field"><span class="flabel">Icon</span><div class="emoji-grid">${BEHAVIOR_EMOJIS.map((e) => `<button type="button" class="emoji-opt ${e === p.emoji ? "active" : ""}" data-emoji="${esc(e)}">${e}</button>`).join("")}</div></div>
+    <p class="error-text" id="bpError"></p>`;
+  const keep = (el) => { p.label = $("#bpLabel", el).value; const v = Number($("#bpPoints", el).value); if (Number.isFinite(v) && v > 0) p.points = v; };
+  openModal({
+    title: existing ? "✏️ Edit Behavior Preset" : "＋ Add Behavior Preset", testid: "bp-modal",
+    body: draw(),
+    foot: `${existing ? `<button class="btn danger left" data-del data-testid="delete-bp">🗑️ Delete</button>` : ""}<button class="btn" data-cancel>Cancel</button><button class="btn primary" data-save data-testid="save-bp">Save</button>`,
+    onMount(el, close) {
+      el.addEventListener("click", (e) => {
+        const em = e.target.closest("button[data-emoji]");
+        const ty = e.target.closest("button[data-btype]");
+        if (!em && !ty) return;
+        keep(el);
+        if (em) p.emoji = em.dataset.emoji;
+        if (ty) p.type = ty.dataset.btype;
+        $(".modal-body", el).innerHTML = draw();
+      });
+      $("[data-cancel]", el).onclick = close;
+      const del = $("[data-del]", el);
+      if (del) del.onclick = async () => {
+        if (await confirmDialog({ title: "Delete preset?", message: `Delete “${esc(existing.label)}”? Past behavior points stay in the log.`, confirmLabel: "Delete", danger: true })) {
+          commit((s) => { s.behaviorPresets = (s.behaviorPresets || []).filter((x) => x.id !== existing.id); });
+          close(); toast("🗑️ Preset deleted");
+        }
+      };
+      $("[data-save]", el).onclick = () => {
+        keep(el);
+        const label = String(p.label || "").trim();
+        const raw = Number($("#bpPoints", el).value);
+        if (!label) { $("#bpError", el).textContent = "Please enter a behavior name."; return; }
+        if (!Number.isFinite(raw) || raw < 0.1) { $("#bpError", el).textContent = "Points must be between 0.1 and 999."; return; }
+        const points = clampPts(raw, 0.1, 999, 1);
+        commit((s) => {
+          if (!Array.isArray(s.behaviorPresets)) s.behaviorPresets = [];
+          const cur = existing ? s.behaviorPresets.find((x) => x.id === existing.id) : null;
+          if (cur) Object.assign(cur, { label, emoji: p.emoji, type: p.type, points });
+          else s.behaviorPresets.push({ id: uid("bp"), label, emoji: p.emoji, type: p.type, points });
+        });
+        close();
+      };
+    },
+  });
+}
+
+function customBehaviorForm(defaultKidId, defaultSign) {
+  if (!state.kids.length) { toast("Add a kid first in Settings."); return; }
+  const f = { kids: new Set(defaultKidId && kidById(defaultKidId) ? [defaultKidId] : [state.kids[0].id]), type: defaultSign === "deduct" ? "deduct" : "give", amount: 1, reason: "" };
+  const draw = () => `
+    <div class="field"><span class="flabel">Who?</span><div class="choice-row">
+      ${state.kids.map((k) => `<button type="button" class="choice kid-choice ${kidClass(k)} ${f.kids.has(k.id) ? "active" : ""}" data-bkid="${esc(k.id)}" data-testid="cb-kid-${esc(k.id)}">${esc(k.emoji)} ${esc(k.name)} · ⭐ ${fmtPts(balance(k.id))}</button>`).join("")}
+    </div></div>
+    <div class="field"><span class="flabel">Give or deduct?</span><div class="choice-row">
+      <button type="button" class="choice bh-type give ${f.type === "give" ? "active" : ""}" data-btype="give" data-testid="cb-type-give">✨ Give points</button>
+      <button type="button" class="choice bh-type deduct ${f.type === "deduct" ? "active" : ""}" data-btype="deduct" data-testid="cb-type-deduct">⚠️ Deduct points</button>
+    </div></div>
+    <div class="field"><label>Points</label>
+      <div class="choice-row" style="align-items:center">
+        ${[0.5, 1, 2].map((n) => `<button type="button" class="choice" data-amt="${n}">${n}</button>`).join("")}
+        <input type="number" id="cbAmount" min="0.1" max="999" step="any" inputmode="decimal" value="${fmtPts(f.amount)}" style="width:120px;min-height:48px;border-radius:14px;border:2px solid var(--line);padding:8px 12px;font-size:20px;font-weight:800;background:var(--surface-2)" data-testid="cb-amount">
+      </div></div>
+    <div class="field"><label>Reason</label><input type="text" id="cbReason" maxlength="80" value="${esc(f.reason)}" placeholder="${f.type === "give" ? "e.g. Helped grandma" : "e.g. Talking back"}" data-testid="cb-reason"></div>
+    <p class="error-text" id="cbError"></p>`;
+  const keep = (el) => { const v = Number($("#cbAmount", el).value); if (Number.isFinite(v) && v > 0) f.amount = v; f.reason = $("#cbReason", el).value; };
+  let done = false;
+  openModal({
+    title: "🏅 Give / Deduct Behavior Points", testid: "cb-modal",
+    body: draw(),
+    foot: `<button class="btn" data-cancel>Cancel</button><button class="btn ${f.type === "give" ? "good" : "danger"}" data-save data-testid="cb-save">${f.type === "give" ? "✨ Give Points" : "⚠️ Deduct Points"}</button>`,
+    onMount(el, close) {
+      el.addEventListener("click", (e) => {
+        const kb = e.target.closest("button[data-bkid]");
+        const ty = e.target.closest("button[data-btype]");
+        const am = e.target.closest("button[data-amt]");
+        if (am) { $("#cbAmount", el).value = am.dataset.amt; return; }
+        if (!kb && !ty) return;
+        keep(el);
+        if (kb) { const id = kb.dataset.bkid; if (f.kids.has(id)) f.kids.delete(id); else f.kids.add(id); }
+        if (ty) f.type = ty.dataset.btype;
+        $(".modal-body", el).innerHTML = draw();
+        const sv = $("[data-save]", el);
+        if (sv) { sv.textContent = f.type === "give" ? "✨ Give Points" : "⚠️ Deduct Points"; sv.classList.toggle("good", f.type === "give"); sv.classList.toggle("danger", f.type !== "give"); }
+      });
+      $("[data-cancel]", el).onclick = close;
+      $("[data-save]", el).onclick = (e) => {
+        if (done) return;
+        keep(el);
+        const raw = Number($("#cbAmount", el).value);
+        if (!f.kids.size) { $("#cbError", el).textContent = "Pick at least one kid."; return; }
+        if (!Number.isFinite(raw) || raw < 0.1) { $("#cbError", el).textContent = "Points must be between 0.1 and 999."; return; }
+        const amount = clampPts(raw, 0.1, 999, 1);
+        const reason = String(f.reason || "").trim() || (f.type === "give" ? "Good behavior" : "Behavior to work on");
+        done = true;
+        applyBehavior(Array.from(f.kids), f.type === "give" ? 1 : -1, amount, reason, f.type === "give" ? "✨" : "⚠️", e.currentTarget);
+        close();
+      };
+    },
+  });
+}
+
+async function undoBehavior(adjId) {
+  const a = state.adjustments.find((x) => x.id === adjId && x.kind === "behavior");
+  if (!a) return;
+  const k = kidById(a.kidId);
+  const d = Number(a.delta) || 0;
+  if (await confirmDialog({ title: "Undo behavior entry?", message: `Remove ${signedPts(d)} (${esc(a.note || a.reason || "Behavior")}) for ${esc(k ? k.name : "this kid")}? Their balance will be updated.`, confirmLabel: "Undo", danger: d > 0 })) {
+    commit((s) => { s.adjustments = s.adjustments.filter((x) => x.id !== adjId); });
+    toast("↩ Behavior entry undone");
+  }
 }
 
 /* ---------------------------- Actions: chores ---------------------------- */
@@ -2260,6 +2536,11 @@ document.addEventListener("click", async (e) => {
       });
     }); break;
     case "goto-rewards": ui.view = "rewards"; render(); break;
+    case "behavior-preset": guarded(() => applyBehaviorPreset(t.dataset.preset, kidId, t)); break;
+    case "custom-behavior": guarded(() => customBehaviorForm(kidId, t.dataset.sign)); break;
+    case "add-behavior-preset": guarded(() => behaviorPresetForm(null)); break;
+    case "edit-behavior-preset": guarded(() => { const p = (state.behaviorPresets || []).find((x) => x.id === t.dataset.preset); if (p) behaviorPresetForm(p); }); break;
+    case "undo-behavior": guarded(() => undoBehavior(t.dataset.adj)); break;
     case "add-reward": guarded(() => rewardForm(null)); break;
     case "edit-reward": guarded(() => rewardForm(rewardById(t.dataset.reward))); break;
     case "redeem": redeem(t.dataset.reward, kidId, t); break;
