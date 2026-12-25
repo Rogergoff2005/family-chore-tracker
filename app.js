@@ -137,6 +137,10 @@ function safeId(id, prefix = "id") {
 }
 const isObj = (o) => !!o && typeof o === "object" && !Array.isArray(o);
 const clampInt = (v, min, max, dflt) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : dflt; };
+/* Points may have up to 2 decimals (e.g. 0.2 per daily chore). */
+const roundPts = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const fmtPts = (n) => String(roundPts(n));
+const clampPts = (v, min, max, dflt) => { const n = Number(v); return Number.isFinite(n) && String(v).trim() !== "" ? roundPts(Math.max(min, Math.min(max, n))) : dflt; };
 
 /* ---------------------------- Sample data ---------------------------- */
 function emptyState() {
@@ -178,6 +182,7 @@ function sampleState() {
     mk("Take out trash", "🗑️", "anytime", [leo.id], { type: "specific", days: [2, 5] }),
     mk("Water the plants", "🪴", "anytime", [emma.id], { type: "weekends" }),
   ];
+  for (const ch of s.chores) if (ch.schedule && ch.schedule.type === "daily") ch.points = 0.2;
   s.rewards = [
     { id: "rw_icecream", name: "Ice cream trip", emoji: "🍦", cost: 20 },
     { id: "rw_movie", name: "Pick movie night", emoji: "🎬", cost: 35 },
@@ -254,22 +259,28 @@ function normalizeState(raw) {
     ch.kidIds = ch.kidIds.filter((x) => typeof x === "string" || typeof x === "number").map((x) => safeId(x, "kid"));
     if (!isObj(ch.schedule)) ch.schedule = { type: "daily" };
     if (!ch.bucket) ch.bucket = "anytime";
-    ch.points = clampInt(ch.points, 0, 999, 0);
+    ch.points = clampPts(ch.points, 0, 999, 0);
   }
   for (const b of s.bonuses) {
     if (b.assign !== "any") b.assign = safeId(b.assign, "kid");
-    b.points = clampInt(b.points, 0, 999, 0);
+    b.points = clampPts(b.points, 0, 999, 0);
   }
-  for (const r of s.rewards) r.cost = clampInt(r.cost, 0, 9999, 0);
-  s.adjustments = s.adjustments.filter((a) => { a.kidId = safeId(a.kidId, "kid"); a.delta = Number(a.delta); return Number.isFinite(a.delta); });
+  for (const r of s.rewards) r.cost = clampPts(r.cost, 0, 9999, 0);
+  s.adjustments = s.adjustments.filter((a) => { a.kidId = safeId(a.kidId, "kid"); a.delta = Number(a.delta); if (!Number.isFinite(a.delta)) return false; a.delta = roundPts(a.delta); return true; });
   s.redemptions = s.redemptions.filter((r) => {
     r.kidId = safeId(r.kidId, "kid");
     if (r.rewardId != null) r.rewardId = safeId(r.rewardId, "rw");
     r.cost = Number(r.cost);
-    return Number.isFinite(r.cost) && r.cost >= 0;
+    if (!Number.isFinite(r.cost) || r.cost < 0) return false;
+    r.cost = roundPts(r.cost);
+    return true;
   });
   s.rewardRequests = s.rewardRequests.filter((r) => { r.kidId = safeId(r.kidId, "kid"); return true; });
   for (const e of Object.values(s.bonusLog)) if (e.kidId != null) e.kidId = safeId(e.kidId, "kid");
+  // Completion / bonus point snapshots keep up to 2 decimals.
+  for (const k of ["completions", "bonusLog"]) for (const e of Object.values(s[k])) {
+    if (e.points != null) { const p = Number(e.points); if (Number.isFinite(p)) e.points = roundPts(p); else delete e.points; }
+  }
   for (const sk of Object.values(s.skips)) if (Array.isArray(sk.kids)) sk.kids = sk.kids.map((x) => safeId(x, "kid"));
   // Tombstones (deletions) used by merge sync
   if (!isObj(s.tombstones)) s.tombstones = {};
@@ -467,7 +478,7 @@ function pointsBreakdown(kidId) {
   }
   for (const a of state.adjustments) if (a.kidId === kidId) adjusted += Number(a.delta) || 0;
   for (const r of state.redemptions) if (r.kidId === kidId) spent += Number(r.cost) || 0;
-  return { earned, spent, adjusted, balance: earned + adjusted - spent };
+  return { earned, spent, adjusted, balance: roundPts(earned + adjusted - spent) };
 }
 function balance(kidId) { return pointsBreakdown(kidId).balance; }
 
@@ -1020,7 +1031,7 @@ function renderGrabCard(b) {
     return `
       <div class="grab-card ${pending ? "pending" : ""} ${kidClass(claimer)}" data-testid="grab-${esc(b.id)}">
         <span class="emoji">${esc(b.emoji)}</span>
-        <div class="info"><span class="name">${esc(b.title)}</span><span class="pts">⭐ ${b.points} pts</span></div>
+        <div class="info"><span class="name">${esc(b.title)}</span><span class="pts">⭐ ${fmtPts(b.points)} pts</span></div>
         <span class="badge ${pending ? "pending" : "bonus"}">${pending ? "⏳ Pending" : "✅"} ${esc(claimer.emoji)} ${esc(claimer.name)}</span>
         ${ui.locked ? "" : `<button class="btn small" data-action="bonus-menu" data-bonus="${esc(b.id)}" aria-label="Bonus options">⋯</button>`}
       </div>`;
@@ -1028,7 +1039,7 @@ function renderGrabCard(b) {
   return `
     <div class="grab-card" data-testid="grab-${esc(b.id)}">
       <span class="emoji">${esc(b.emoji)}</span>
-      <div class="info"><span class="name">${esc(b.title)}</span><span class="pts">⭐ ${b.points} pts${b.repeatDaily ? " · daily" : ""}</span></div>
+      <div class="info"><span class="name">${esc(b.title)}</span><span class="pts">⭐ ${fmtPts(b.points)} pts${b.repeatDaily ? " · daily" : ""}</span></div>
       <div class="claimers">
         ${state.kids.map((k) => `<button class="claim-btn ${kidClass(k)}" data-action="claim-bonus" data-bonus="${esc(b.id)}" data-kid="${esc(k.id)}" data-testid="claim-${esc(b.id)}-${esc(k.id)}" title="${esc(k.name)}: Claim & Done" aria-label="${esc(k.name)} claims ${esc(b.title)}">${esc(k.emoji)}<small>Done!</small></button>`).join("")}
       </div>
@@ -1046,7 +1057,7 @@ function kidHeader(kid, date) {
   let goalHtml = "";
   if (goal) {
     const gp = Math.max(0, Math.min(100, goal.cost ? (bal / goal.cost) * 100 : 100));
-    goalHtml = `<div class="goal" data-testid="goal-${esc(kid.id)}"><span class="g-emoji">${esc(goal.emoji)}</span><div class="progress thin"><i style="width:${gp}%"></i></div><span class="g-text">${esc(goal.name)} · ${Math.max(0, bal)}/${goal.cost}</span></div>`;
+    goalHtml = `<div class="goal" data-testid="goal-${esc(kid.id)}"><span class="g-emoji">${esc(goal.emoji)}</span><div class="progress thin"><i style="width:${gp}%"></i></div><span class="g-text">${esc(goal.name)} · ${fmtPts(Math.max(0, bal))}/${fmtPts(goal.cost)}</span></div>`;
   }
   return `
     <div class="kid-head">
@@ -1057,7 +1068,7 @@ function kidHeader(kid, date) {
           ${kid.nickname ? `<div class="kid-nickname" data-testid="nickname-${esc(kid.id)}">“${esc(kid.nickname)}”</div>` : ""}
           <div class="kid-sub">🔥 ${str} day streak</div>
         </div>
-        <div class="points-badge" data-testid="balance-${esc(kid.id)}"><b>${bal}</b><span>points</span></div>
+        <div class="points-badge" data-testid="balance-${esc(kid.id)}"><b>${fmtPts(bal)}</b><span>points</span></div>
         <div class="kid-actions">
           ${ui.locked ? "" : `<button class="btn" data-action="adjust-points" data-kid="${esc(kid.id)}" data-testid="adjust-${esc(kid.id)}" title="Adjust points" aria-label="Adjust points for ${esc(kid.name)}">±</button>`}
           <button class="btn" data-action="kid-profile" data-kid="${esc(kid.id)}" data-testid="profile-${esc(kid.id)}" title="My Profile" aria-label="${esc(kid.name)}'s profile">🎨</button>
@@ -1086,7 +1097,7 @@ function renderOverviewCard(kid) {
       <div class="kid-head-row">
         <div class="avatar">${esc(kid.emoji)}</div>
         <div class="kid-name-wrap"><div class="kid-name">${esc(kid.name)}</div><div class="kid-sub">🔥 ${streak(kid.id)} day streak · 7-day ${pctText(w.d7.pct)}</div></div>
-        <div class="points-badge"><b>${balance(kid.id)}</b><span>points</span></div>
+        <div class="points-badge"><b>${fmtPts(balance(kid.id))}</b><span>points</span></div>
       </div>
       <div class="today-row"><div class="progress"><i style="width:${pct}%"></i></div><span class="count">${st.skipped ? "Skipped" : `${st.done}/${st.total} done`}${st.pending ? ` · ${st.pending} ⏳` : ""}</span></div>
     </div>`;
@@ -1134,7 +1145,7 @@ function renderChore(ch, kid, date) {
   const status = c ? c.status : "open";
   const check = status === "done" ? "✓" : status === "pending" ? "⏳" : status === "rejected" ? "✕" : "";
   const meta = [];
-  if (ch.points > 0) meta.push(`<span class="badge pts">⭐ ${ch.points} pts</span>`);
+  if (ch.points > 0) meta.push(`<span class="badge pts">⭐ ${fmtPts(ch.points)} pts</span>`);
   if (status === "pending") meta.push(`<span class="badge pending">Pending Approval</span>`);
   if (status === "rejected") meta.push(`<span class="badge rejected">Try again</span>`);
   const approvalBtns = status === "pending" && !ui.locked
@@ -1158,7 +1169,7 @@ function renderBonusRow(b, kid, date) {
   const e = bonusEntry(b, date);
   const status = e ? e.status : "open";
   const check = status === "done" ? "✓" : status === "pending" ? "⏳" : status === "rejected" ? "✕" : "";
-  const meta = [`<span class="badge bonus">⭐ ${b.points} pts bonus</span>`];
+  const meta = [`<span class="badge bonus">⭐ ${fmtPts(b.points)} pts bonus</span>`];
   if (b.assign === "any") meta.push(`<span>Up for Grabs</span>`);
   if (status === "pending") meta.push(`<span class="badge pending">Pending Approval</span>`);
   if (status === "rejected") meta.push(`<span class="badge rejected">Try again</span>`);
@@ -1206,7 +1217,7 @@ function renderStats() {
         const hist = pointHistory(kid.id).slice(0, 8);
         return `
         <div class="card stat-card ${kidClass(kid)}" data-testid="stats-${esc(kid.id)}">
-          <div class="stat-top"><div class="avatar">${esc(kid.emoji)}</div><h3>${esc(kid.name)}</h3><div class="spacer" style="flex:1"></div><div class="points-badge"><b>${balance(kid.id)}</b><span>points</span></div></div>
+          <div class="stat-top"><div class="avatar">${esc(kid.emoji)}</div><h3>${esc(kid.name)}</h3><div class="spacer" style="flex:1"></div><div class="points-badge"><b>${fmtPts(balance(kid.id))}</b><span>points</span></div></div>
           <div class="metric-row">
             <div class="metric"><b data-testid="stats7-${esc(kid.id)}">${pctText(w.d7.pct)}</b><span>7-day</span></div>
             <div class="metric"><b data-testid="stats30-${esc(kid.id)}">${pctText(w.d30.pct)}</b><span>30-day</span></div>
@@ -1249,7 +1260,7 @@ function pointHistory(kidId) {
   return rows;
 }
 function historyRow(r) {
-  return `<div class="history-row"><span>${esc(r.emoji)}</span><span>${esc(r.text)}</span><span class="when">${esc(fmtWhen(r.at))}</span><span class="delta ${r.delta >= 0 ? "pos" : "neg"}">${r.delta >= 0 ? "+" : ""}${r.delta}</span></div>`;
+  return `<div class="history-row"><span>${esc(r.emoji)}</span><span>${esc(r.text)}</span><span class="when">${esc(fmtWhen(r.at))}</span><span class="delta ${r.delta >= 0 ? "pos" : "neg"}">${r.delta >= 0 ? "+" : "−"}${fmtPts(Math.abs(r.delta))}</span></div>`;
 }
 
 /* ---- Rewards view ---- */
@@ -1261,8 +1272,8 @@ function renderRewards() {
     const gp = target ? Math.max(0, Math.min(100, target.cost ? (bal / target.cost) * 100 : 100)) : 0;
     return `
       <div class="card balance-card ${kidClass(kid)}" data-testid="reward-kid-${esc(kid.id)}">
-        <div class="row"><div class="avatar">${esc(kid.emoji)}</div><h3>${esc(kid.name)}</h3><div class="bal" data-testid="reward-balance-${esc(kid.id)}">⭐ ${bal}</div></div>
-        ${target ? `<div class="goal"><span class="g-emoji">${esc(target.emoji)}</span><div class="progress thin"><i style="width:${gp}%"></i></div><span class="g-text">${goal ? "🎯 " : "Next: "}${esc(target.name)} · ${Math.max(0, bal)}/${target.cost}</span></div>` : `<div class="hint">${state.rewards.length ? "🎉 Can afford every reward!" : "No rewards yet."}</div>`}
+        <div class="row"><div class="avatar">${esc(kid.emoji)}</div><h3>${esc(kid.name)}</h3><div class="bal" data-testid="reward-balance-${esc(kid.id)}">⭐ ${fmtPts(bal)}</div></div>
+        ${target ? `<div class="goal"><span class="g-emoji">${esc(target.emoji)}</span><div class="progress thin"><i style="width:${gp}%"></i></div><span class="g-text">${goal ? "🎯 " : "Next: "}${esc(target.name)} · ${fmtPts(Math.max(0, bal))}/${fmtPts(target.cost)}</span></div>` : `<div class="hint">${state.rewards.length ? "🎉 Can afford every reward!" : "No rewards yet."}</div>`}
         <div class="btn-row"><button class="btn small" data-action="pick-goal" data-kid="${esc(kid.id)}" data-testid="pick-goal-${esc(kid.id)}">🎯 ${goal ? "Change goal" : "Set goal reward"}</button>${ui.locked ? "" : `<button class="btn small" data-action="adjust-points" data-kid="${esc(kid.id)}">± Adjust points</button>`}</div>
       </div>`;
   }).join("");
@@ -1274,12 +1285,12 @@ function renderRewards() {
       ${goalKids.length ? `<div class="goal-tag">🎯 Goal: ${esc(goalKids.map((k) => k.name).join(", "))}</div>` : ""}
       <div class="r-emoji">${esc(r.emoji)}</div>
       <div class="r-name">${esc(r.name)}</div>
-      <div class="r-cost">⭐ ${r.cost} points</div>
+      <div class="r-cost">⭐ ${fmtPts(r.cost)} points</div>
       <div class="r-actions">
         ${state.kids.map((k) => {
           const afford = balance(k.id) >= r.cost;
-          const needed = Math.max(0, Math.ceil(r.cost - balance(k.id)));
-          return `<button class="btn small ${kidClass(k)} ${afford ? "" : "redeem-locked"}" style="background:var(--kid-soft);color:var(--kid-ink);border-color:transparent" data-action="redeem" data-reward="${esc(r.id)}" data-kid="${esc(k.id)}" data-testid="redeem-${esc(r.id)}-${esc(k.id)}" ${afford ? "" : "disabled"} title="${afford ? "Redeem" : `${esc(k.name)} needs ${needed} more points`}">${afford ? `${esc(k.emoji)} Redeem` : `🔒 +${needed} ⭐`}</button>`;
+          const needed = roundPts(Math.max(0, r.cost - balance(k.id)));
+          return `<button class="btn small ${kidClass(k)} ${afford ? "" : "redeem-locked"}" style="background:var(--kid-soft);color:var(--kid-ink);border-color:transparent" data-action="redeem" data-reward="${esc(r.id)}" data-kid="${esc(k.id)}" data-testid="redeem-${esc(r.id)}-${esc(k.id)}" ${afford ? "" : "disabled"} title="${afford ? "Redeem" : `${esc(k.name)} needs ${fmtPts(needed)} more points`}">${afford ? `${esc(k.emoji)} Redeem` : `🔒 +${fmtPts(needed)} ⭐`}</button>`;
         }).join("")}
       </div>
     </div>`;
@@ -1292,7 +1303,7 @@ function renderRewards() {
     <div class="reward-grid">${rewards || `<div class="card empty"><span class="big">🎁</span>No rewards yet. Tap “Add Reward”.</div>`}</div>
     <div class="card" style="margin-top:14px">
       <h3 style="font-size:18px;margin-bottom:8px">Redemption history</h3>
-      <div class="history">${reds.length ? reds.map((r) => { const k = kidById(r.kidId); return `<div class="history-row"><span>${esc(r.emoji || "🎁")}</span><span>${esc(k ? k.emoji + " " + k.name : "(removed kid)")} redeemed <b>${esc(r.rewardName)}</b></span><span class="when">${esc(fmtWhen(r.at))}</span><span class="delta neg">-${r.cost}</span></div>`; }).join("") : `<div class="hint">No redemptions yet.</div>`}</div>
+      <div class="history">${reds.length ? reds.map((r) => { const k = kidById(r.kidId); return `<div class="history-row"><span>${esc(r.emoji || "🎁")}</span><span>${esc(k ? k.emoji + " " + k.name : "(removed kid)")} redeemed <b>${esc(r.rewardName)}</b></span><span class="when">${esc(fmtWhen(r.at))}</span><span class="delta neg">−${fmtPts(r.cost)}</span></div>`; }).join("") : `<div class="hint">No redemptions yet.</div>`}</div>
     </div>`;
 }
 
@@ -1311,7 +1322,7 @@ function renderSettings() {
     <div class="settings-grid">
       <div class="card">
         <h3>👨‍👩‍👧‍👦 Kids</h3>
-        ${state.kids.map((k) => `<div class="list-row ${kidClass(k)}" data-testid="settings-kid-${esc(k.id)}"><span class="emoji">${esc(k.emoji)}</span><span class="grow">${esc(k.name)}<small>${esc((KID_COLORS.find((c) => c.id === k.color) || {}).name || k.color)} · ⭐ ${balance(k.id)} pts</small></span><button class="btn small" data-action="edit-kid" data-kid="${esc(k.id)}" data-testid="settings-edit-kid-${esc(k.id)}">✏️ Edit</button></div>`).join("") || `<div class="hint">No kids yet.</div>`}
+        ${state.kids.map((k) => `<div class="list-row ${kidClass(k)}" data-testid="settings-kid-${esc(k.id)}"><span class="emoji">${esc(k.emoji)}</span><span class="grow">${esc(k.name)}<small>${esc((KID_COLORS.find((c) => c.id === k.color) || {}).name || k.color)} · ⭐ ${fmtPts(balance(k.id))} pts</small></span><button class="btn small" data-action="edit-kid" data-kid="${esc(k.id)}" data-testid="settings-edit-kid-${esc(k.id)}">✏️ Edit</button></div>`).join("") || `<div class="hint">No kids yet.</div>`}
         <div class="btn-row" style="margin-top:8px"><button class="btn primary" data-action="add-kid" data-testid="add-kid">＋ Add Kid</button></div>
       </div>
 
@@ -1327,7 +1338,7 @@ function renderSettings() {
       <div class="card">
         <h3>📋 Chores (${state.chores.length})</h3>
         <div style="max-height:340px;overflow:auto">
-        ${state.chores.map((ch) => `<div class="list-row" data-testid="settings-chore-${esc(ch.id)}"><span class="emoji">${esc(ch.emoji)}</span><span class="grow">${esc(ch.title)}<small>${esc((BUCKETS.find((b) => b.id === ch.bucket) || {}).label || "")} · ${esc(scheduleLabel(ch.schedule))} · ${esc(ch.kidIds.map((id) => (kidById(id) || {}).name || "?").join(", "))}${ch.points ? ` · ⭐ ${ch.points}` : ""}</small></span><button class="btn small" data-action="edit-chore" data-chore="${esc(ch.id)}">✏️</button></div>`).join("") || `<div class="hint">No chores yet.</div>`}
+        ${state.chores.map((ch) => `<div class="list-row" data-testid="settings-chore-${esc(ch.id)}"><span class="emoji">${esc(ch.emoji)}</span><span class="grow">${esc(ch.title)}<small>${esc((BUCKETS.find((b) => b.id === ch.bucket) || {}).label || "")} · ${esc(scheduleLabel(ch.schedule))} · ${esc(ch.kidIds.map((id) => (kidById(id) || {}).name || "?").join(", "))}${ch.points ? ` · ⭐ ${fmtPts(ch.points)}` : ""}</small></span><button class="btn small" data-action="edit-chore" data-chore="${esc(ch.id)}">✏️</button></div>`).join("") || `<div class="hint">No chores yet.</div>`}
         </div>
         <div class="btn-row" style="margin-top:8px"><button class="btn primary" data-action="add-chore" data-testid="settings-add-chore">＋ Add Chore</button></div>
       </div>
@@ -1335,7 +1346,7 @@ function renderSettings() {
       <div class="card">
         <h3>⭐ Bonus Chores (${state.bonuses.length})</h3>
         <div style="max-height:340px;overflow:auto">
-        ${state.bonuses.map((b) => `<div class="list-row"><span class="emoji">${esc(b.emoji)}</span><span class="grow">${esc(b.title)}<small>⭐ ${b.points} pts · ${b.assign === "any" ? "Up for Grabs" : esc((kidById(b.assign) || {}).name || "?")} · ${b.repeatDaily ? "Repeats daily" : "On " + esc(fmtShort(b.date))}</small></span><button class="btn small" data-action="bonus-menu" data-bonus="${esc(b.id)}">⋯</button></div>`).join("") || `<div class="hint">No bonus chores yet.</div>`}
+        ${state.bonuses.map((b) => `<div class="list-row"><span class="emoji">${esc(b.emoji)}</span><span class="grow">${esc(b.title)}<small>⭐ ${fmtPts(b.points)} pts · ${b.assign === "any" ? "Up for Grabs" : esc((kidById(b.assign) || {}).name || "?")} · ${b.repeatDaily ? "Repeats daily" : "On " + esc(fmtShort(b.date))}</small></span><button class="btn small" data-action="bonus-menu" data-bonus="${esc(b.id)}">⋯</button></div>`).join("") || `<div class="hint">No bonus chores yet.</div>`}
         </div>
         <div class="btn-row" style="margin-top:8px"><button class="btn primary" data-action="add-bonus" data-testid="settings-add-bonus">＋ Add Bonus Chore</button></div>
       </div>
@@ -1389,7 +1400,7 @@ function toggleChore(choreId, kidId, el) {
   if (status === "open" || status === "rejected") {
     if (!kidDateGuard(date, false)) return;
     recentChecks.set(key, Date.now());
-    const pts = Number(ch.points) || 0;
+    const pts = roundPts(Number(ch.points) || 0);
     if (state.settings.requireApproval) {
       commit((s) => { s.completions[key] = { status: "pending", at: Date.now(), points: pts }; });
       toast("⏳ Sent to a parent for approval");
@@ -1418,7 +1429,7 @@ function toggleChore(choreId, kidId, el) {
 function approveCompletion(choreId, kidId, date) {
   commit((s) => { const prev = s.completions[ckey(date, choreId, kidId)] || {};
     const ch = s.chores.find((x) => x.id === choreId);
-    const pts = prev.points != null ? prev.points : (ch ? Number(ch.points) || 0 : 0);
+    const pts = roundPts(prev.points != null ? prev.points : (ch ? Number(ch.points) || 0 : 0));
     s.completions[ckey(date, choreId, kidId)] = { status: "done", at: Date.now(), approvedAt: Date.now(), points: pts }; });
 }
 function rejectCompletion(choreId, kidId, date) {
@@ -1432,7 +1443,7 @@ function openPendingApproval() {
     body: items.length ? `<div style="display:flex;flex-direction:column;gap:8px">${items.map((it, i) => `
         <div class="pending-item ${kidClass(it.kid)}" data-testid="pending-item-${i}">
           <span class="emoji">${esc(it.emoji)}</span>
-          <div class="grow">${esc(it.title)}${it.type === "bonus" ? ` <span class="badge bonus">Bonus ⭐ ${it.points}</span>` : it.points ? ` <span class="badge pts">⭐ ${it.points}</span>` : ""}<small>${esc(it.kid.emoji)} ${esc(it.kid.name)} · ${esc(fmtLong(it.date))}</small></div>
+          <div class="grow">${esc(it.title)}${it.type === "bonus" ? ` <span class="badge bonus">Bonus ⭐ ${fmtPts(it.points)}</span>` : it.points ? ` <span class="badge pts">⭐ ${fmtPts(it.points)}</span>` : ""}<small>${esc(it.kid.emoji)} ${esc(it.kid.name)} · ${esc(fmtLong(it.date))}</small></div>
           <button class="btn good" data-pa="approve" data-i="${esc(i)}" data-testid="pa-approve-${i}">✓ Approve</button>
           <button class="btn danger" data-pa="reject" data-i="${esc(i)}" data-testid="pa-reject-${i}">✕ Reject</button>
         </div>`).join("")}</div>` : `<div class="empty"><span class="big">✅</span>Nothing waiting for approval.</div>`,
@@ -1473,7 +1484,7 @@ function choreForm(existing, defaultKidId) {
     <div class="field"><span class="flabel">Routine</span><div class="choice-row" id="chBucket">${BUCKETS.map((b) => `<button class="choice ${b.id === ch.bucket ? "active" : ""}" data-bucket="${esc(b.id)}">${b.emoji} ${b.label}</button>`).join("")}</div></div>
     <div class="field-row">
       <div class="field"><span class="flabel">Repeats</span><div class="choice-row" id="chSched">${SCHEDULES.map((s) => `<button class="choice ${s.id === ch.schedule.type ? "active" : ""}" data-sched="${esc(s.id)}" data-testid="sched-${esc(s.id)}">${s.label}</button>`).join("")}</div></div>
-      <div class="field"><label>Points (optional)</label><input type="number" id="chPoints" min="0" max="999" step="1" value="${Number(ch.points) || 0}" data-testid="chore-points"><span class="hint">Regular chores default to 0 points. Use bonus chores for points.</span></div>
+      <div class="field"><label>Points (optional)</label><input type="number" id="chPoints" min="0" max="999" step="any" inputmode="decimal" value="${fmtPts(ch.points)}" data-testid="chore-points"><span class="hint">Regular chores default to 0 points. Use bonus chores for points.</span></div>
     </div>
     <div class="field ${ch.schedule.type === "specific" ? "" : "hidden"}" id="chDaysWrap"><span class="flabel">Days of week</span><div class="dow-row">${DOW.map((d, i) => `<button class="dow ${ch.schedule.days.includes(i) ? "active" : ""}" data-dow="${esc(i)}" data-testid="dow-${i}">${d}</button>`).join("")}</div></div>
     <div class="field ${ch.schedule.type === "once" ? "" : "hidden"}" id="chDateWrap"><label>Date</label><input type="date" id="chDate" value="${esc(ch.schedule.date)}"></div>
@@ -1483,7 +1494,7 @@ function choreForm(existing, defaultKidId) {
     body: draw(),
     foot: `${existing ? `<button class="btn danger left" data-del data-testid="delete-chore">🗑️ Delete</button>` : ""}<button class="btn" data-cancel>Cancel</button><button class="btn primary" data-save data-testid="save-chore">Save</button>`,
     onMount(el, close) {
-      const sync = () => { ch.title = $("#chTitle", el).value; ch.points = clampInt($("#chPoints", el).value, 0, 999, 0); const dt = $("#chDate", el); if (dt && dt.value) ch.schedule.date = dt.value; };
+      const sync = () => { ch.title = $("#chTitle", el).value; ch.points = clampPts($("#chPoints", el).value, 0, 999, 0); const dt = $("#chDate", el); if (dt && dt.value) ch.schedule.date = dt.value; };
       const redraw = () => { sync(); $(".modal-body", el).innerHTML = draw(); };
       el.addEventListener("click", (e) => {
         const t = e.target.closest("button");
@@ -1518,7 +1529,7 @@ function choreForm(existing, defaultKidId) {
             const c = s.chores.find((x) => x.id === existing.id);
             if ((Number(c.points) || 0) !== ch.points) {
               for (const [k, comp] of Object.entries(s.completions)) {
-                if (k.split("|")[1] === c.id && comp && comp.points == null) comp.points = Number(c.points) || 0;
+                if (k.split("|")[1] === c.id && comp && comp.points == null) comp.points = roundPts(Number(c.points) || 0);
               }
             }
             Object.assign(c, { title: ch.title.trim(), emoji: ch.emoji, bucket: ch.bucket, kidIds: ch.kidIds.slice(), schedule, points: ch.points });
@@ -1541,7 +1552,7 @@ function bonusForm(existing) {
     <div class="field"><label>Bonus chore</label><input type="text" id="bnTitle" maxlength="60" value="${esc(b.title)}" placeholder="e.g. Wash the car" data-testid="bonus-title"></div>
     <div class="field"><span class="flabel">Icon</span><div class="emoji-grid" id="bnEmoji">${BONUS_EMOJIS.map((e) => `<button class="emoji-opt ${e === b.emoji ? "active" : ""}" data-emoji="${esc(e)}">${e}</button>`).join("")}</div></div>
     <div class="field-row">
-      <div class="field"><label>Points</label><input type="number" id="bnPoints" min="1" max="999" value="${Number(b.points) || 5}" data-testid="bonus-points"></div>
+      <div class="field"><label>Points</label><input type="number" id="bnPoints" min="0.1" max="999" step="any" inputmode="decimal" value="${fmtPts(Number(b.points) || 5)}" data-testid="bonus-points"></div>
       <div class="field ${b.repeatDaily ? "hidden" : ""}"><label>Date</label><input type="date" id="bnDate" value="${esc(b.date)}"></div>
     </div>
     <div class="field"><span class="flabel">Assign to</span><div class="choice-row" id="bnAssign">
@@ -1555,7 +1566,7 @@ function bonusForm(existing) {
     body: draw(),
     foot: `${existing ? `<button class="btn danger left" data-del data-testid="delete-bonus">🗑️ Delete</button>` : ""}<button class="btn" data-cancel>Cancel</button><button class="btn primary" data-save data-testid="save-bonus">Save</button>`,
     onMount(el, close) {
-      const sync = () => { b.title = $("#bnTitle", el).value; b.points = clampInt($("#bnPoints", el).value, 1, 999, 1); const d = $("#bnDate", el); if (d && d.value) b.date = d.value; };
+      const sync = () => { b.title = $("#bnTitle", el).value; b.points = clampPts($("#bnPoints", el).value, 0.1, 999, 1); const d = $("#bnDate", el); if (d && d.value) b.date = d.value; };
       const redraw = () => { sync(); $(".modal-body", el).innerHTML = draw(); };
       el.addEventListener("click", (e) => {
         const t = e.target.closest("button"); if (!t) return;
@@ -1579,7 +1590,7 @@ function bonusForm(existing) {
             const x = s.bonuses.find((y) => y.id === existing.id);
             if ((Number(x.points) || 0) !== b.points) {
               for (const [k, e] of Object.entries(s.bonusLog)) {
-                if (k.split("|")[1] === x.id && e && e.points == null) e.points = Number(x.points) || 0;
+                if (k.split("|")[1] === x.id && e && e.points == null) e.points = roundPts(Number(x.points) || 0);
               }
             }
             const assignChanged = x.assign !== b.assign;
@@ -1603,7 +1614,7 @@ async function bonusMenu(bonusId) {
   const claimer = e ? kidById(e.kidId) : null;
   openModal({
     title: `${esc(b.emoji)} ${esc(b.title)}`, testid: "bonus-menu",
-    body: `<p class="hint">⭐ ${b.points} points · ${b.assign === "any" ? "Up for Grabs" : esc((kidById(b.assign) || {}).name || "")} · ${b.repeatDaily ? "Repeats daily" : "On " + esc(fmtLong(b.date))}${claimer ? `<br>Claimed by ${esc(claimer.emoji)} ${esc(claimer.name)} (${e.status === "pending" ? "pending approval" : e.status})` : ""}</p>`,
+    body: `<p class="hint">⭐ ${fmtPts(b.points)} points · ${b.assign === "any" ? "Up for Grabs" : esc((kidById(b.assign) || {}).name || "")} · ${b.repeatDaily ? "Repeats daily" : "On " + esc(fmtLong(b.date))}${claimer ? `<br>Claimed by ${esc(claimer.emoji)} ${esc(claimer.name)} (${e.status === "pending" ? "pending approval" : e.status})` : ""}</p>`,
     foot: `
       ${e ? `<button class="btn left" data-unclaim data-testid="unclaim-bonus">↩️ Undo claim</button>` : ""}
       ${e && e.status === "pending" ? `<button class="btn good" data-approve data-testid="menu-approve-bonus">✓ Approve</button>` : ""}
@@ -1633,8 +1644,8 @@ function claimBonus(bonusId, kidId, el) {
   const pending = !!state.settings.requireApproval;
   if (!kidDateGuard(ui.date, false)) return;
   recentChecks.set(key, Date.now());
-  commit((s) => { s.bonusLog[key] = { kidId, status: pending ? "pending" : "done", at: Date.now(), points: Number(b.points) || 0 }; });
-  if (!pending) { burstAt(el); toast(`⭐ ${kidById(kidId).name} earned ${b.points} points!`); }
+  commit((s) => { s.bonusLog[key] = { kidId, status: pending ? "pending" : "done", at: Date.now(), points: roundPts(Number(b.points) || 0) }; });
+  if (!pending) { burstAt(el); toast(`⭐ ${kidById(kidId).name} earned ${fmtPts(b.points)} points!`); }
   else toast("⏳ Sent to a parent for approval");
 }
 function toggleBonus(bonusId, kidId, el) {
@@ -1677,7 +1688,7 @@ function kidForm(existing) {
     <div class="field"><label>Name</label><input type="text" id="kidName" maxlength="30" value="${esc(k.name)}" placeholder="Kid's name" data-testid="kid-name-input"></div>
     <div class="field"><span class="flabel">Avatar</span><div class="emoji-grid">${KID_EMOJIS.map((e) => `<button class="emoji-opt ${e === k.emoji ? "active" : ""}" data-emoji="${esc(e)}">${e}</button>`).join("")}</div></div>
     <div class="field"><span class="flabel">Color</span><div class="color-row">${KID_COLORS.map((c) => `<button class="color-opt kid-${c.id} ${c.id === k.color ? "active" : ""}" data-color="${esc(c.id)}" aria-label="${c.name}" title="${c.name}"></button>`).join("")}</div></div>
-    <div class="field"><span class="flabel">Goal reward</span><div class="choice-row"><button class="choice ${!k.goalRewardId ? "active" : ""}" data-goal="">None</button>${state.rewards.map((r) => `<button class="choice ${k.goalRewardId === r.id ? "active" : ""}" data-goal="${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ${r.cost}</button>`).join("")}</div></div>
+    <div class="field"><span class="flabel">Goal reward</span><div class="choice-row"><button class="choice ${!k.goalRewardId ? "active" : ""}" data-goal="">None</button>${state.rewards.map((r) => `<button class="choice ${k.goalRewardId === r.id ? "active" : ""}" data-goal="${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ${fmtPts(r.cost)}</button>`).join("")}</div></div>
     <p class="error-text" id="kidError"></p>`;
   openModal({
     title: existing ? "✏️ Edit Kid" : "＋ Add Kid", testid: "kid-modal",
@@ -1737,7 +1748,7 @@ function adjustPointsForm(kidId) {
       <div class="field"><label>Amount</label>
         <div class="choice-row" style="align-items:center">
           ${[1, 5, 10].map((n) => `<button class="choice" data-amt="${esc(n)}">+${n}</button>`).join("")}
-          <input type="number" id="adjAmount" min="0" step="1" value="${amount}" style="width:120px;min-height:48px;border-radius:14px;border:2px solid var(--line);padding:8px 12px;font-size:20px;font-weight:800;background:var(--surface-2)" data-testid="adjust-amount">
+          <input type="number" id="adjAmount" min="0" step="any" inputmode="decimal" value="${amount}" style="width:120px;min-height:48px;border-radius:14px;border:2px solid var(--line);padding:8px 12px;font-size:20px;font-weight:800;background:var(--surface-2)" data-testid="adjust-amount">
         </div></div>
       <div class="field"><label>Reason (optional)</label><input type="text" id="adjReason" maxlength="80" placeholder="e.g. Helped grandma" data-testid="adjust-reason"></div>
       <div class="history">${pointHistory(kidId).slice(0, 5).map(historyRow).join("")}</div>`,
@@ -1749,13 +1760,13 @@ function adjustPointsForm(kidId) {
         const raw = Number($("#adjAmount", el).value);
         if (!Number.isFinite(raw) || raw === 0) { toast("Enter an amount greater than 0"); return; }
         if (raw < 0) { toast("Enter a positive amount, then tap Add or Subtract."); return; }
-        const n = Math.min(999, Math.round(raw));
+        const n = Math.min(999, roundPts(raw));
         if (!n) { toast("Enter an amount greater than 0"); return; }
-        if (sign < 0 && n > balance(kidId)) { toast(`${kid.name} only has ${Math.max(0, balance(kidId))} points — can't go below 0.`); return; }
+        if (sign < 0 && n > balance(kidId)) { toast(`${kid.name} only has ${fmtPts(Math.max(0, balance(kidId)))} points — can't go below 0.`); return; }
         const reason = $("#adjReason", el).value.trim();
         commit((s) => { s.adjustments.push({ id: uid("adj"), kidId, delta: sign * n, reason, at: Date.now() }); });
         close();
-        toast(`${sign > 0 ? "➕" : "➖"} ${n} points ${sign > 0 ? "added to" : "subtracted from"} ${kid.name}`);
+        toast(`${sign > 0 ? "➕" : "➖"} ${fmtPts(n)} points ${sign > 0 ? "added to" : "subtracted from"} ${kid.name}`);
       };
       $("[data-plus]", el).onclick = () => apply(1);
       $("[data-minus]", el).onclick = () => apply(-1);
@@ -1768,7 +1779,7 @@ function rewardForm(existing) {
   const draw = () => `
     <div class="field"><label>Reward name</label><input type="text" id="rwName" maxlength="50" value="${esc(r.name)}" placeholder="e.g. Ice cream trip" data-testid="reward-name"></div>
     <div class="field"><span class="flabel">Icon</span><div class="emoji-grid">${REWARD_EMOJIS.map((e) => `<button class="emoji-opt ${e === r.emoji ? "active" : ""}" data-emoji="${esc(e)}">${e}</button>`).join("")}</div></div>
-    <div class="field"><label>Point cost</label><input type="number" id="rwCost" min="1" max="9999" value="${Number(r.cost) || 20}" data-testid="reward-cost"></div>
+    <div class="field"><label>Point cost</label><input type="number" id="rwCost" min="0.01" max="9999" step="any" inputmode="decimal" value="${fmtPts(Number(r.cost) || 20)}" data-testid="reward-cost"></div>
     <p class="error-text" id="rwError"></p>`;
   openModal({
     title: existing ? "✏️ Edit Reward" : "＋ Add Reward", testid: "reward-modal",
@@ -1790,7 +1801,7 @@ function rewardForm(existing) {
       };
       $("[data-save]", el).onclick = () => {
         const name = $("#rwName", el).value.trim();
-        const cost = clampInt($("#rwCost", el).value, 1, 9999, 1);
+        const cost = clampPts($("#rwCost", el).value, 0.01, 9999, 1);
         if (!name) { $("#rwError", el).textContent = "Please enter a reward name."; return; }
         commit((s) => {
           if (existing) Object.assign(s.rewards.find((x) => x.id === existing.id), { name, emoji: r.emoji, cost });
@@ -1809,8 +1820,8 @@ async function redeem(rewardId, kidId, el) {
   if (!r || !kid) return;
   if (!(await requireParent("Enter the Parent PIN to redeem a reward"))) return;
   const bal = balance(kidId);
-  if (bal < r.cost) { toast(`${kid.name} needs ${r.cost - bal} more points.`); return; }
-  if (await confirmDialog({ title: `Redeem ${esc(r.emoji)} ${esc(r.name)}?`, message: `${esc(kid.name)} will spend <b>${r.cost}</b> points (${bal} → ${bal - r.cost}).`, confirmLabel: "Redeem", testid: "redeem-confirm" })) {
+  if (bal < r.cost) { toast(`${kid.name} needs ${fmtPts(r.cost - bal)} more points.`); return; }
+  if (await confirmDialog({ title: `Redeem ${esc(r.emoji)} ${esc(r.name)}?`, message: `${esc(kid.name)} will spend <b>${fmtPts(r.cost)}</b> points (${fmtPts(bal)} → ${fmtPts(bal - r.cost)}).`, confirmLabel: "Redeem", testid: "redeem-confirm" })) {
     const fresh = rewardById(rewardId);
     if (!fresh || !kidById(kidId)) return;
     if (balance(kidId) < fresh.cost) { toast(kid.name + " doesn't have enough points for " + fresh.name + " anymore."); return; }
@@ -1825,7 +1836,7 @@ function pickGoal(kidId) {
   if (!kid) return;
   openModal({
     title: `🎯 ${esc(kid.name)}'s Goal Reward`, testid: "goal-modal",
-    body: `<div class="choice-row"><button class="choice ${!kid.goalRewardId ? "active" : ""}" data-goal="">No goal</button>${state.rewards.map((r) => `<button class="choice ${kid.goalRewardId === r.id ? "active" : ""}" data-goal="${esc(r.id)}" data-testid="goal-opt-${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ⭐ ${r.cost}</button>`).join("")}</div>`,
+    body: `<div class="choice-row"><button class="choice ${!kid.goalRewardId ? "active" : ""}" data-goal="">No goal</button>${state.rewards.map((r) => `<button class="choice ${kid.goalRewardId === r.id ? "active" : ""}" data-goal="${esc(r.id)}" data-testid="goal-opt-${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ⭐ ${fmtPts(r.cost)}</button>`).join("")}</div>`,
     onMount(el, close) {
       el.addEventListener("click", (e) => {
         const b = e.target.closest("[data-goal]"); if (!b) return;
@@ -2036,7 +2047,7 @@ function profileBuilder(kidId) {
       <div class="color-row">${KID_COLORS.map((c) => `<button class="color-opt kid-${c.id} ${c.id === p.color ? "active" : ""}" data-pcolor="${esc(c.id)}" data-testid="pcolor-${esc(c.id)}" aria-label="${c.name}" title="${c.name}"></button>`).join("")}</div>
     </div>
     <div class="field"><label>💬 Nickname or motto (optional)</label><input type="text" id="profNick" maxlength="30" value="${esc(p.nickname)}" placeholder='e.g. "Dino Master"' data-testid="profile-nickname"></div>
-    <div class="field"><span class="flabel">🎯 My goal reward</span><div class="choice-row"><button class="choice ${!p.goalRewardId ? "active" : ""}" data-pgoal="">No goal</button>${state.rewards.map((r) => `<button class="choice ${p.goalRewardId === r.id ? "active" : ""}" data-pgoal="${esc(r.id)}" data-testid="pgoal-${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ${r.cost}</button>`).join("")}</div></div>`;
+    <div class="field"><span class="flabel">🎯 My goal reward</span><div class="choice-row"><button class="choice ${!p.goalRewardId ? "active" : ""}" data-pgoal="">No goal</button>${state.rewards.map((r) => `<button class="choice ${p.goalRewardId === r.id ? "active" : ""}" data-pgoal="${esc(r.id)}" data-testid="pgoal-${esc(r.id)}">${esc(r.emoji)} ${esc(r.name)} · ${fmtPts(r.cost)}</button>`).join("")}</div></div>`;
   openModal({
     title: `🎨 ${esc(kid.name)}'s Profile`, wide: true, testid: "profile-modal",
     body: draw(),
@@ -2092,7 +2103,7 @@ function renderRequests() {
           </div>`; }).join("") : `<div class="hint">No requests waiting.</div>`}
       </div>
       ${past.length ? `<details class="past-requests"><summary>Past requests (${past.length})</summary><div class="requests-list" style="margin-top:8px">${past.map((r) => `
-          <div class="request-item past" data-testid="past-request-${esc(r.id)}"><span class="emoji">${esc(r.emoji || "🎁")}</span><div class="grow"><b>${esc(r.text)}</b><small>${who(r)} · ${r.status === "approved" ? `✅ Added to store${r.cost ? ` · ⭐ ${r.cost}` : ""}` : "💭 Not this time"}${r.note ? ` · Note: ${esc(r.note)}` : ""}</small></div></div>`).join("")}</div></details>` : ""}
+          <div class="request-item past" data-testid="past-request-${esc(r.id)}"><span class="emoji">${esc(r.emoji || "🎁")}</span><div class="grow"><b>${esc(r.text)}</b><small>${who(r)} · ${r.status === "approved" ? `✅ Added to store${r.cost ? ` · ⭐ ${fmtPts(r.cost)}` : ""}` : "💭 Not this time"}${r.note ? ` · Note: ${esc(r.note)}` : ""}</small></div></div>`).join("")}</div></details>` : ""}
     </div>`;
 }
 
@@ -2141,7 +2152,7 @@ function approveRequestDialog(reqId) {
     body: `<div class="request-item ${kid ? kidClass(kid) : ""}"><span class="emoji">${esc(r.emoji)}</span><div class="grow"><b>${esc(r.text)}</b><small>Requested by ${kid ? esc(kid.emoji + " " + kid.name) : "a kid"}</small></div></div>
       <div class="field-row">
         <div class="field"><label>Reward name</label><input type="text" id="arName" maxlength="50" value="${esc(r.text)}" data-testid="approve-req-name"></div>
-        <div class="field"><label>Point cost</label><input type="number" id="arCost" min="1" max="9999" value="25" data-testid="approve-req-cost"></div>
+        <div class="field"><label>Point cost</label><input type="number" id="arCost" min="0.01" max="9999" step="any" inputmode="decimal" value="25" data-testid="approve-req-cost"></div>
       </div>
       <p class="error-text" id="arError"></p>`,
     foot: `<button class="btn" data-cancel>Cancel</button><button class="btn good" data-save data-testid="approve-req-save">✓ Add to Rewards Store</button>`,
@@ -2149,9 +2160,9 @@ function approveRequestDialog(reqId) {
       $("[data-cancel]", el).onclick = close;
       $("[data-save]", el).onclick = () => {
         const name = $("#arName", el).value.trim();
-        const cost = clampInt($("#arCost", el).value, 0, 9999, 0);
+        const cost = clampPts($("#arCost", el).value, 0, 9999, 0);
         if (!name) { $("#arError", el).textContent = "Please enter a reward name."; return; }
-        if (cost < 1) { $("#arError", el).textContent = "Point cost must be at least 1."; return; }
+        if (cost <= 0) { $("#arError", el).textContent = "Point cost must be greater than 0."; return; }
         commit((s) => {
           const q = s.rewardRequests.find((x) => x.id === reqId);
           if (!q || q.status !== "pending") return;
